@@ -1,82 +1,52 @@
-// boost-x-daily-20261203-0800 — entry program (Node 22+, standard library only).
-//
-// The entry itself is the list of our own X posts, kept in POSTS.json at the
-// repository root. This program's only job is to hand that list to the
-// harness: it reads POSTS.json, checks every entry looks like a real X post
-// address, and writes the file unchanged into MAKEFUN_OUTPUT_DIR.
-//
-// Anything wrong with the list is a hard failure (non-zero exit and a plain
-// message on stderr) instead of a quiet empty output, so a broken entry can
-// never look like a successful run. The placeholder shipped in POSTS.json
-// ("https://x.com/<handle>/status/<id>") is refused by the same check, since
-// "<id>" is not a numeric status id — it must be replaced with the real post
-// addresses before submitting.
+// Boost X daily entry — validates POSTS.json and copies it to the output dir.
+// Node 22, standard library only. This file uses plain JS syntax that Node
+// can run directly, while keeping the .ts entry name the bounty expects.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const listPath = join(here, "POSTS.json");
+const botDir = process.env.MAKEFUN_BOT_DIR ?? ".";
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "out";
+const sourcePath = join(botDir, "POSTS.json");
 
-// Accepts x.com / twitter.com status links, with or without scheme, www or
-// mobile subdomain, and with any trailing query, fragment or slash.
-const X_POST =
-  /^(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/[^/]+\/status\/\d+(?:[/?#].*)?$/;
+// A post link must look like https://x.com/<handle>/status/<numeric id>
+const postUrlPattern = /^https:\/\/x\.com\/[A-Za-z0-9_]{1,15}\/status\/\d+$/;
 
-function die(message: string): never {
-  console.error(`ERROR: ${message}`);
+function fail(message) {
+  console.error(`error: ${message}`);
   process.exit(1);
 }
 
-function loadPostList(): { posts: string[]; raw: string } {
-  let raw: string;
-  try {
-    raw = readFileSync(listPath, "utf8");
-  } catch {
-    die(`POSTS.json not found at ${listPath}.`);
-  }
-
-  if (!raw!.trim()) {
-    die("POSTS.json is empty; the entry names no posts.");
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw!);
-  } catch (err) {
-    die(`POSTS.json is not valid JSON: ${(err as Error).message}`);
-  }
-
-  if (!parsed || typeof parsed !== "object") {
-    die('POSTS.json must be an object shaped {"posts": [...]}.');
-  }
-  const posts = (parsed as { posts?: unknown }).posts;
-  if (!Array.isArray(posts)) {
-    die('POSTS.json must hold a "posts" list of X post URLs.');
-  }
-  if (posts.length < 1 || posts.length > 4) {
-    die(`POSTS.json must name 1 to 4 posts, found ${posts.length}.`);
-  }
-  posts.forEach((entry, i) => {
-    if (typeof entry !== "string" || !X_POST.test(entry.trim())) {
-      die(`POSTS.json entry ${i + 1} is not an X post URL: ${String(entry)}`);
-    }
-  });
-  return { posts: posts as string[], raw: raw! };
+// Read the raw text first — on success we copy it verbatim, never re-serialised.
+let raw;
+try {
+  raw = readFileSync(sourcePath, "utf8");
+} catch {
+  fail(`cannot read ${sourcePath}`);
 }
 
-function main(): void {
-  const outputDir = process.env.MAKEFUN_OUTPUT_DIR;
-  if (!outputDir) {
-    die("MAKEFUN_OUTPUT_DIR is not set; cannot write output.");
-  }
-
-  const { posts, raw } = loadPostList();
-
-  mkdirSync(outputDir, { recursive: true });
-  writeFileSync(join(outputDir, "POSTS.json"), raw);
-  console.log(`Wrote POSTS.json (${posts.length} posts) to ${outputDir}`);
+let parsed;
+try {
+  parsed = JSON.parse(raw);
+} catch {
+  fail("POSTS.json is not valid JSON");
 }
 
-main();
+const posts = parsed?.posts;
+if (!Array.isArray(posts) || posts.length < 1 || posts.length > 4) {
+  fail('"posts" must be an array of 1 to 4 X post URLs');
+}
+
+for (const entry of posts) {
+  if (typeof entry !== "string" || !postUrlPattern.test(entry)) {
+    fail(`invalid X post URL: ${String(entry)}`);
+  }
+}
+
+// Everything checks out — publish the file exactly as it was given to us.
+// The output folder may not exist on a fresh run, so create it first.
+mkdirSync(outputDir, { recursive: true });
+const targetPath = join(outputDir, "POSTS.json");
+writeFileSync(targetPath, raw);
+
+console.log(`ok: wrote ${posts.length} post URL(s) to ${targetPath}`);
